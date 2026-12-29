@@ -5,12 +5,6 @@
 #include <string.h>
 #include <time.h>
 
-/*
- * New game plan: Using neural networks to figure out how to avoid losing a
- * customzied game of pong. Goal: AI learns to use a single paddle to prevent
- * the ball from hitting the window edges.
- * */
-
 #define FPS 60
 #define BALL_RAD 15
 #define PAD_HEIGHT 20
@@ -34,7 +28,8 @@ typedef struct Pad {
 } Pad;
 
 typedef struct Sample {
-  Vector2 source;
+  Vector2 input;
+  Vector2 output;
   Vector2 target;
 } Sample;
 
@@ -63,62 +58,86 @@ void printSample(Sample *samples, State *state) {
     return;
   }
 
-  printf("=== SAMPLES ===\n");
+  // clang-format off
+  printf("\n --- SAMPLES --- \n");
   for (int i = 0; i < state->dataPoints; i++) {
-    printf("Sample %d: [%d, %d] -> [%d, %d]\n", i, samples[i].source.x,
-           samples[i].source.y, samples[i].target.x, samples[i].target.y);
+    printf("Sample %d\n", i);
+    printf("\t input : (%.2f, %.2f) \n", samples[i].input.x, samples[i].input.y);
+    printf("\t output: (%.2f, %.2f) \n", samples[i].output.x, samples[i].output.y);
+    printf("\t target: (%.2f, %.2f) \n", samples[i].target.x, samples[i].target.y);
+    printf("----------------------------------\n");
+    // clang-format on
   }
   state->logged = 1;
 }
 
 void record(Sample *samples, State *state, Ball *ball, Pad *pad) {
+  /*
+   * input => ball starting position (what we just recorded or hit)
+   * output => pad position (where pad is currently at)
+   * target => bounce off hit position (groundtruth)
+   * */
 
-  if (state->currentSampleCount >= state->dataPoints) {
-    return;
+  printf("Recording Sample: %d \n", state->currentSampleCount);
+
+  int firstIndex = state->currentSampleCount == 0 ? 1 : 0;
+  int hasPrev = (samples[state->currentSampleCount].input.x != 0.0f) &&
+                (samples[state->currentSampleCount].input.y != 0.0f);
+
+  // input
+  samples[state->currentSampleCount].input = ball->center;
+
+  // target (ground truth)
+  if (firstIndex) {
+    samples[state->currentSampleCount].target = randPos();
+  } else {
+    if (hasPrev) {
+      samples[state->currentSampleCount - 1].target = ball->center;
+    } else {
+      samples[state->currentSampleCount].target = ball->center;
+    }
   }
 
-  // printf("current sample count: %d \n", state->currentSampleCount);
-  Vector2 src = (Vector2){ball->center.x, ball->center.y};
-  Vector2 trg = (Vector2){pad->pos.x, pad->pos.y};
-  // printf("source: %f, %f \n", src.x, src.y);
-  // printf("target: %f, %f \n", trg.x, trg.y);
+  // output (pad)
+  samples[state->currentSampleCount].output = pad->pos;
 
-  // printf("len: samples: %d \n", sizeof(samples));
-  // printf("len: samples/samples[0]: %d \n", sizeof(samples) /
-  // sizeof(samples[0]));
+  // samples[state->currentSampleCount].input = ball->center;
+  // samples[state->currentSampleCount].prediction = pad->pos;
+  // samples[state->currentSampleCount].groundTruth = pad->pos;
 
-  // samples[state->currentSampleCount].source = src;
-  // samples[state->currentSampleCount].source = ball->center;
-
-  // samples[state->currentSampleCount].target = (Vector2)pad->pos;
-  // samples[state->currentSampleCount].target = pad->pos;
-
-  // samples[state->currentSampleCount].source = (Vector2){ball->center.x,
-  // ball->center.x}; samples[state->currentSampleCount].target =
-  // (Vector2){pad->pos.x, pad->pos.y};
+  state->currentSampleCount++;
 }
 
 int hit(Ball *b, Pad *p) {
   if (CheckCollisionPointRec(
           b->center, (Rectangle){p->pos.x, p->pos.y, p->size.x, p->size.y})) {
-    printf("[HIT]\n");
     b->color = GREEN;
     return 1;
   }
   return 0;
 }
 
-void increaseCount(State *state) {
-  if (state->currentSampleCount >= state->dataPoints) {
-    state->recording = 0;
-    return;
-  }
+void respawn(Ball *ball, Pad *pad, int respawn_ball, int respawn_pad) {
+  if (ball->center.x <= screenOffset ||
+      ball->center.x >= width - screenOffset ||
+      ball->center.y <= screenOffset ||
+      ball->center.y >= height - screenOffset) {
+    ball->color = WHITE;
 
-  state->currentSampleCount++;
+    if (respawn_ball) {
+      ball->center = (Vector2){randPos().x, 2 * screenOffset};
+    }
+
+    if (respawn_pad) {
+      pad->pos = (Vector2){randPos().x, 0.9 * height};
+    }
+  }
 }
 
 void run(Ball *b, Pad *p, float ft, int gravity, Sample *samples,
          State *state) {
+
+  state->recording = state->currentSampleCount >= state->dataPoints ? 0 : 1;
 
   if (gravity) {
     b->center.y += b->vel.y * ft;
@@ -127,38 +146,32 @@ void run(Ball *b, Pad *p, float ft, int gravity, Sample *samples,
   b->center.x += b->vel.x * ft;
   b->center.y += b->vel.y * ft;
 
+  if (hit(b, p)) {
+    b->vel.x *= -1.000005;
+    b->vel.y *= -1.000005;
+    b->color = WHITE;
+  }
+
   if (b->center.x <= screenOffset || b->center.x + b->rad >= width) {
     b->vel.x *= -1.000005;
     b->color = WHITE;
-    if (state->recording) {
+    respawn(b, p, 0, 1);
+    if (state->recording && state->currentSampleCount < state->dataPoints) {
       record(samples, state, b, p);
-      increaseCount(state);
     }
   }
 
   if (b->center.y <= screenOffset || b->center.y + b->rad >= height) {
     b->vel.y *= -1.000005;
     b->color = WHITE;
-    if (state->recording && state->currentSampleCount <= state->dataPoints) {
+    respawn(b, p, 0, 1);
+    if (state->recording && state->currentSampleCount < state->dataPoints) {
       record(samples, state, b, p);
-      increaseCount(state);
     }
   }
 }
 
-void respawn(Ball *ball, Pad *pad) {
-  if (ball->center.x <= screenOffset ||
-      ball->center.x >= width - screenOffset ||
-      ball->center.y <= screenOffset ||
-      ball->center.y >= height - screenOffset) {
-    printf("BALL OUT OF BOUNDS\n");
-    ball->color = WHITE;
-    ball->center = (Vector2){randPos().x, 2 * screenOffset};
-    pad->pos = (Vector2){randPos().x, 0.9 * height};
-  }
-}
-
-void manualControl(Ball *b, Pad *p, float ft, int gravity) {
+void manualControl(Ball *b, float ft) {
 
   if (IsKeyDown(KEY_LEFT)) {
     b->center.x -= b->vel.x * ft;
@@ -190,13 +203,10 @@ int main(void) {
   State state;
   state.recording = 1;
   state.currentSampleCount = 0;
-  state.dataPoints = 5;
+  state.dataPoints = 2;
+  state.logged = 0;
 
   Sample *samples = malloc(sizeof(Sample) * state.dataPoints);
-
-  printf("len: sizeof(samples): %d \n", sizeof(samples));
-  printf("len: sizeof(samples)/sizeof(samples[0]): %d \n",
-         sizeof(samples) / sizeof(samples[0]));
 
   while (!WindowShouldClose()) {
 
@@ -209,7 +219,7 @@ int main(void) {
     const char *recCount = TextFormat("Samples: %d", state.currentSampleCount);
 
     hit(&ball, &pad);
-    run(&ball, &pad, ft, 1, &samples, &state);
+    run(&ball, &pad, ft, 1, samples, &state);
 
     BeginDrawing();
     ClearBackground(BLACK);
@@ -225,4 +235,6 @@ int main(void) {
   free(samples);
 
   CloseWindow();
+
+  return 0;
 }
