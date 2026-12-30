@@ -2,7 +2,6 @@
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
 #include <time.h>
 
 #define FPS 60
@@ -38,6 +37,8 @@ typedef struct State {
   int currentSampleCount;
   int dataPoints;
   int logged;
+  int saveToDisk;
+  Vector2 initialBallInput;
 } State;
 
 float randFloat() { return (double)rand() / RAND_MAX; }
@@ -52,23 +53,57 @@ void drawObjects(Ball b, Pad p) {
   DrawRectangleV(p.pos, p.size, p.color);
 }
 
+int saveToDisk(State *state, Sample *samples) {
+
+  if (samples == NULL || state == NULL) {
+    perror("Invalid state or sample data");
+    return 0;
+  }
+
+  FILE *_file = fopen("training_data.csv", "w");
+  if (_file == NULL) {
+    perror("Failed to open file");
+    return 0;
+  }
+
+  for (int i = 0; i < state->dataPoints; i++) {
+    fprintf(_file, "Sample %d, %.2f, %.2f, %.2f, %.2f, %.2f, %.2f \n", i,
+            samples[i].input.x, samples[i].input.y, samples[i].output.x,
+            samples[i].output.y, samples[i].target.x, samples[i].target.y);
+  }
+
+  if (fclose(_file) != 0) {
+    perror("Failed to close file");
+    return 0;
+  }
+
+  return 1;
+}
+
 void printSample(Sample *samples, State *state) {
 
   if (state->recording || state->logged) {
     return;
   }
 
-  // clang-format off
   printf("\n --- SAMPLES --- \n");
   for (int i = 0; i < state->dataPoints; i++) {
     printf("Sample %d\n", i);
-    printf("\t input : (%.2f, %.2f) \n", samples[i].input.x, samples[i].input.y);
-    printf("\t output: (%.2f, %.2f) \n", samples[i].output.x, samples[i].output.y);
-    printf("\t target: (%.2f, %.2f) \n", samples[i].target.x, samples[i].target.y);
+    printf("\t input : (%.2f, %.2f) \n", samples[i].input.x,
+           samples[i].input.y);
+    printf("\t output: (%.2f, %.2f) \n", samples[i].output.x,
+           samples[i].output.y);
+    printf("\t target: (%.2f, %.2f) \n", samples[i].target.x,
+           samples[i].target.y);
     printf("----------------------------------\n");
-    // clang-format on
   }
   state->logged = 1;
+
+  if (state->saveToDisk) {
+    int res = saveToDisk(state, samples);
+    printf(res ? "Saved training sample to disk\n"
+               : "Failed to write to disk\n");
+  }
 }
 
 void record(Sample *samples, State *state, Ball *ball, Pad *pad) {
@@ -84,26 +119,21 @@ void record(Sample *samples, State *state, Ball *ball, Pad *pad) {
   int hasPrev = (samples[state->currentSampleCount].input.x != 0.0f) &&
                 (samples[state->currentSampleCount].input.y != 0.0f);
 
-  // input
-  samples[state->currentSampleCount].input = ball->center;
-
   // target (ground truth)
   if (firstIndex) {
+    samples[state->currentSampleCount].input = state->initialBallInput;
     samples[state->currentSampleCount].target = randPos();
   } else {
     if (hasPrev) {
       samples[state->currentSampleCount - 1].target = ball->center;
     } else {
+      samples[state->currentSampleCount].input = ball->center;
       samples[state->currentSampleCount].target = ball->center;
     }
   }
 
   // output (pad)
   samples[state->currentSampleCount].output = pad->pos;
-
-  // samples[state->currentSampleCount].input = ball->center;
-  // samples[state->currentSampleCount].prediction = pad->pos;
-  // samples[state->currentSampleCount].groundTruth = pad->pos;
 
   state->currentSampleCount++;
 }
@@ -155,10 +185,10 @@ void run(Ball *b, Pad *p, float ft, int gravity, Sample *samples,
   if (b->center.x <= screenOffset || b->center.x + b->rad >= width) {
     b->vel.x *= -1.000005;
     b->color = WHITE;
-    respawn(b, p, 0, 1);
-    if (state->recording && state->currentSampleCount < state->dataPoints) {
-      record(samples, state, b, p);
-    }
+    // respawn(b, p, 0, 1);
+    // if (state->recording && state->currentSampleCount < state->dataPoints) {
+    //   record(samples, state, b, p);
+    // }
   }
 
   if (b->center.y <= screenOffset || b->center.y + b->rad >= height) {
@@ -182,6 +212,18 @@ void manualControl(Ball *b, float ft) {
   }
 }
 
+void loadSampleFromDisk(State *state) {
+  // read recorded samples from disk
+  // used by model or network to train and learn
+}
+
+// introduce cost function
+// configure hyperparameters
+// training loops (generate weights)
+// inference
+// run model
+// -- later (retrain and update weights)
+
 int main(void) {
 
   srand(time(0));
@@ -203,9 +245,9 @@ int main(void) {
   State state;
   state.recording = 1;
   state.currentSampleCount = 0;
-  state.dataPoints = 2;
+  state.dataPoints = 200;
   state.logged = 0;
-
+  state.saveToDisk = 1;
   Sample *samples = malloc(sizeof(Sample) * state.dataPoints);
 
   while (!WindowShouldClose()) {
@@ -214,8 +256,6 @@ int main(void) {
 
     printSample(samples, &state);
 
-    const char *recState =
-        TextFormat("Recording: %s", state.recording ? "ON" : "OFF");
     const char *recCount = TextFormat("Samples: %d", state.currentSampleCount);
 
     hit(&ball, &pad);
@@ -226,7 +266,8 @@ int main(void) {
 
     drawObjects(ball, pad);
 
-    DrawText(recState, 0.05 * width, 0.1 * height, 20, WHITE);
+    DrawText("Recording:", 0.8 * width, 0.035 * height, 20, WHITE);
+    DrawCircle(0.95 * width, 0.05 * height, 8, state.recording ? GREEN : RED);
     DrawText(recCount, 0.05 * width, 0.05 * height, 20, WHITE);
 
     EndDrawing();
